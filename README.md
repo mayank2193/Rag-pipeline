@@ -29,7 +29,56 @@ flowchart TD
     end
 
     G -. "stored vectors" .-> S
-    Q -. "rag search: vector search only, no LLM" .-> S
+    S -. "rag search: stops here, prints chunks + scores" .-> X["Scored chunks, no LLM"]
+```
+
+### Code flow
+
+How each CLI command moves through the modules and functions:
+
+```mermaid
+flowchart LR
+    ENV[".env / environment<br/>LLM_PROVIDER, LLM_MODEL, LLM_API_KEY<br/>RAG_* overrides"] --> CFG["config.py<br/>DATA_DIR, CHUNK_SIZE, CHUNK_OVERLAP,<br/>EMBEDDING_MODEL, CHROMA_DIR, TOP_K"]
+
+    subgraph CLI["__init__.py: main()"]
+        C1["rag ingest [PATH]"]
+        C2["rag search QUERY [-k]"]
+        C3["rag ask QUESTION [-k]"]
+        C4["rag chat [-k]"]
+    end
+
+    subgraph INGM["ingestion.py"]
+        I0["run_ingestion()"] --> I1["load_pdfs()"] --> I2["parse_documents()"] --> I3["split_documents()"] --> I4["store_chunks()<br/>+ _chunk_id()"]
+    end
+
+    subgraph RETM["retrieval.py"]
+        R0["search()<br/>similarity_search_with_relevance_scores"]
+        R1["ask()"] --> R2["build_rag_chain()"]
+        R2 --> R3["get_retriever()<br/>errors if DB is empty"]
+        R2 --> R4["get_llm()<br/>init_chat_model"]
+        R2 --> R5["format_docs() → PROMPT → LLM<br/>→ StrOutputParser"]
+    end
+
+    subgraph EMB["embeddings.py"]
+        E1["get_embeddings()<br/>HuggingFace MiniLM, cached"]
+        E2["get_vector_store()<br/>Chroma, cosine"]
+        E2 --> E1
+    end
+
+    DB[("./vector_db")]
+
+    C1 --> I0
+    C2 --> R0
+    C3 --> R1
+    C4 --> R2
+    I4 --> E2
+    R0 --> E2
+    R3 --> E2
+    E2 <--> DB
+    CFG -.-> INGM
+    CFG -.-> RETM
+    CFG -.-> EMB
+    R5 --> OUT["answer + sources<br/>printed by CLI"]
 ```
 
 ### Step by step
@@ -83,6 +132,8 @@ Re-ingesting is idempotent: chunk IDs are deterministic, so existing chunks are 
 The LLM is created with LangChain's `init_chat_model`, so any provider works. Install its package and set:
 
 ```bash
-RAG_LLM_PROVIDER=groq RAG_LLM_MODEL=llama-3.3-70b-versatile   # needs langchain-groq + GROQ_API_KEY
-RAG_LLM_PROVIDER=openai RAG_LLM_MODEL=gpt-4o-mini             # needs langchain-openai + OPENAI_API_KEY
+LLM_PROVIDER=groq LLM_MODEL=llama-3.3-70b-versatile   # needs langchain-groq + GROQ_API_KEY (or LLM_API_KEY)
+LLM_PROVIDER=openai LLM_MODEL=gpt-4o-mini             # needs langchain-openai + OPENAI_API_KEY (or LLM_API_KEY)
 ```
+
+`RAG_LLM_PROVIDER` / `RAG_LLM_MODEL` are accepted as fallbacks; `LLM_PROVIDER` / `LLM_MODEL` win if both are set. With nothing set, the default is `anthropic` / `claude-opus-5-5`.
